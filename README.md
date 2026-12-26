@@ -2,6 +2,20 @@
 
 Extensão do Advanced Media Offloader.
 
+## Detecção de JS e CSS locais
+
+- Detecta arquivos enfileirados pelo WordPress em `wp-includes`,
+  `wp-content/plugins` e `wp-content/themes`, inclusive no frontend.
+- URLs externas, arquivos fora desses diretórios e links simbólicos que apontem
+  para fora deles não são processados.
+- CSS com referências potencialmente relativas ou sintaxe que impeça sua
+  verificação permanece local e é marcado como falho com o motivo. Isso inclui
+  `@import`, funções de imagem e sequências de escape CSS.
+- JS que calcula caminhos a partir da própria URL pode precisar de ajustes
+  para funcionar no CDN; teste o site após ativar o offload.
+- Para detectar arquivos usados no frontend, navegue pelas diferentes páginas
+  públicas. Páginas servidas pelo cache podem não executar a detecção.
+
 ## V1.1
 
 - Opção para substituir URLs pelo CDN somente no frontend.
@@ -22,7 +36,7 @@ Extensão do Advanced Media Offloader.
 
 ## Estrutura no CDN
 
-assets/wordpress/js/{asset-slug}/v{N}/{arquivo}.js
+assets/{wordpress|plugins|themes}/{js|css}/{asset-slug}/v{N}/{arquivo}
 
 Exemplo:
 

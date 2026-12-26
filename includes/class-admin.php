@@ -78,7 +78,7 @@ final class Admin
             <h1>Cantuaria Sites - AMO Extension - JS Offload</h1>
 
             <p>
-                Hospeda scripts JavaScript utilizados pelo WordPress Core no CDN configurado
+                Hospeda arquivos JavaScript e CSS locais do WordPress Core, de plugins e de temas no CDN configurado
                 pelo Advanced Media Offloader. Os arquivos locais nunca são removidos.
             </p>
 
@@ -86,11 +86,11 @@ final class Admin
                 <?php wp_nonce_field('cantuaria_amo_js_settings'); ?>
                 <table class="form-table">
                     <tr>
-                        <th scope="row">WordPress Core</th>
+                        <th scope="row">Arquivos locais</th>
                         <td>
                             <label>
                                 <input type="checkbox" name="core_enabled" value="1" <?php checked(!empty($options['core_enabled'])); ?>>
-                                Ativar offload dos scripts JS do WordPress Core
+                                Ativar offload de JS e CSS locais
                             </label>
                         </td>
                     </tr>
@@ -99,10 +99,10 @@ final class Admin
                         <td>
                             <label>
                                 <input type="checkbox" name="frontend_only" value="1" <?php checked(!empty($options['frontend_only'])); ?>>
-                                Substituir scripts pelo CDN somente no frontend
+                                Substituir URLs pelo CDN somente no frontend
                             </label>
                             <p class="description">
-                                Quando ativado, o painel administrativo continua podendo detectar e enviar os scripts, mas os URLs do CDN não são utilizados dentro do wp-admin.
+                                Quando ativado, o painel administrativo continua podendo detectar e enviar os arquivos, mas os URLs do CDN não são utilizados dentro do wp-admin.
                             </p>
                         </td>
                     </tr>
@@ -113,9 +113,6 @@ final class Admin
                                 <input type="checkbox" name="async_upload" value="1" <?php checked(!empty($options['async_upload'])); ?>>
                                 Enviar em segundo plano e continuar servindo o arquivo local até o upload terminar
                             </label>
-                            <p class="description">
-                                Plugins e temas ficarão disponíveis para configuração em uma versão futura.
-                            </p>
                         </td>
                     </tr>
                 </table>
@@ -143,12 +140,17 @@ final class Admin
                 <span id="cantuaria-amo-js-result"></span>
             </p>
 
-            <h2>Scripts registrados</h2>
+            <h2>Arquivos registrados</h2>
+            <p class="description">
+                Navegue pelas diferentes páginas públicas do site para detectar os arquivos JS e CSS carregados em cada uma. Páginas servidas pelo cache podem não executar essa detecção.
+                CSS com referências potencialmente relativas ou sintaxe que impeça sua verificação permanece local.
+            </p>
 
             <table class="widefat striped">
                 <thead>
                     <tr>
                         <th>Handle</th>
+                        <th>Origem</th>
                         <th>Arquivo</th>
                         <th>Versão</th>
                         <th>Hash</th>
@@ -158,15 +160,21 @@ final class Admin
                 </thead>
                 <tbody>
                 <?php if (!$assets): ?>
-                    <tr><td colspan="6">Nenhum script foi detectado ainda.</td></tr>
+                    <tr><td colspan="7">Nenhum arquivo foi detectado ainda.</td></tr>
                 <?php else: ?>
                     <?php foreach ($assets as $asset): ?>
                         <tr>
                             <td><?php echo esc_html($asset->handle); ?></td>
+                            <td><?php echo esc_html($asset->source_type); ?></td>
                             <td><code><?php echo esc_html($asset->relative_path); ?></code></td>
                             <td>v<?php echo esc_html($asset->version_no); ?></td>
                             <td><code><?php echo esc_html(substr($asset->file_hash, 0, 16)); ?>…</code></td>
-                            <td><?php echo esc_html($asset->status); ?></td>
+                            <td>
+                                <?php echo esc_html($asset->status); ?>
+                                <?php if (!empty($asset->error_message)): ?>
+                                    <br><?php echo esc_html($asset->error_message); ?>
+                                <?php endif; ?>
+                            </td>
                             <td>
                                 <?php if ($asset->cloud_url): ?>
                                     <a href="<?php echo esc_url($asset->cloud_url); ?>" target="_blank" rel="noopener">Abrir</a>

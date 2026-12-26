@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Cantuaria Sites - AMO Extension - JS Offload
  * Plugin URI: https://cantuaria.net.br/
- * Description: Extensão do Advanced Media Offloader para hospedar scripts JS locais do WordPress Core no CDN configurado pelo AMO, mantendo os arquivos locais e usando versões imutáveis.
- * Version: 1.1.0
+ * Description: Extensão do Advanced Media Offloader para hospedar arquivos JS e CSS locais do WordPress, de plugins e de temas no CDN configurado pelo AMO.
+ * Version: 1.2.0
  * Author: Cantuaria Sites
  * Author URI: https://cantuaria.net.br/
  * License: GPL-2.0-or-later
@@ -16,7 +16,6 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('CANTUARIA_AMO_JS_VERSION', '1.1.0');
 define('CANTUARIA_AMO_JS_FILE', __FILE__);
 define('CANTUARIA_AMO_JS_DIR', plugin_dir_path(__FILE__));
 
