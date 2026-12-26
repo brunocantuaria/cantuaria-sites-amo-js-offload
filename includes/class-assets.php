@@ -9,6 +9,7 @@ final class Assets
 {
     private static ?self $instance = null;
     private string $table;
+    private string $settings_table;
 
     public static function instance(): self
     {
@@ -19,6 +20,7 @@ final class Assets
     {
         global $wpdb;
         $this->table = $wpdb->prefix . 'amo_js_assets';
+        $this->settings_table = $wpdb->prefix . 'amo_js_asset_settings';
     }
 
     public function init(): void
@@ -30,6 +32,7 @@ final class Assets
         add_action('cantuaria_amo_js_process_queue', [$this, 'process_queue']);
         add_action('wp_ajax_cantuaria_amo_js_scan', [$this, 'ajax_scan']);
         add_action('wp_ajax_cantuaria_amo_js_upload', [$this, 'ajax_upload']);
+        add_action('wp_ajax_cantuaria_amo_js_toggle', [$this, 'ajax_toggle']);
         add_action('wp_ajax_cantuaria_amo_js_delete_version', [$this, 'ajax_delete_version']);
     }
 
@@ -77,6 +80,7 @@ final class Assets
         }
 
         [$path, $source_type, $relative] = $source;
+        $path_hash = $this->path_hash($source_type, $relative);
         $hash = hash_file('sha256', $path);
         if (!$hash) {
             return null;
@@ -88,11 +92,16 @@ final class Assets
 
         $existing = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT * FROM {$this->table} WHERE source_type = %s AND file_hash = %s LIMIT 1",
+                "SELECT * FROM {$this->table} WHERE source_type = %s AND file_hash = %s AND path_hash = %s LIMIT 1",
                 $source_type,
-                $hash
+                $hash,
+                $path_hash
             )
         );
+        if ($wpdb->last_error !== '') {
+            error_log('[Cantuaria AMO JS Offload] Falha ao consultar arquivo: ' . $wpdb->last_error);
+            return null;
+        }
 
         if ($existing) {
             $wpdb->update(
@@ -112,11 +121,14 @@ final class Assets
 
         $latest = $wpdb->get_var(
             $wpdb->prepare(
-                "SELECT MAX(version_no) FROM {$this->table} WHERE source_type = %s AND relative_path = %s",
-                $source_type,
-                $relative
+                "SELECT MAX(version_no) FROM {$this->table} WHERE path_hash = %s",
+                $path_hash
             )
         );
+        if ($wpdb->last_error !== '') {
+            error_log('[Cantuaria AMO JS Offload] Falha ao consultar versões: ' . $wpdb->last_error);
+            return null;
+        }
         $version = max(1, ((int) $latest) + 1);
 
         $slug = $this->asset_slug($relative);
@@ -135,6 +147,7 @@ final class Assets
                 'handle'        => $handle,
                 'filename'      => $filename,
                 'relative_path' => $relative,
+                'path_hash'     => $path_hash,
                 'file_hash'     => $hash,
                 'file_size'     => (int) filesize($path),
                 'version_no'    => $version,
@@ -144,7 +157,7 @@ final class Assets
                 'first_seen_at' => $now,
                 'last_seen_at'  => $now,
             ],
-            ['%s','%s','%s','%s','%s','%s','%s','%d','%d','%s','%s','%s','%s','%s']
+            ['%s','%s','%s','%s','%s','%s','%s','%s','%d','%d','%s','%s','%s','%s','%s']
         );
 
         if ($inserted === false) {
@@ -185,7 +198,7 @@ final class Assets
             return $src;
         }
 
-        [$path, $source_type] = $source;
+        [$path, $source_type, $relative] = $source;
         $hash = hash_file('sha256', $path);
         if (!$hash) {
             return $src;
@@ -195,18 +208,41 @@ final class Assets
 
         $asset = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT * FROM {$this->table} WHERE source_type = %s AND file_hash = %s AND status = 'active' LIMIT 1",
+                "SELECT a.*, COALESCE(s.rewrite_enabled, 1) AS rewrite_enabled FROM {$this->table} a
+                 LEFT JOIN {$this->settings_table} s ON s.path_hash = a.path_hash
+                 WHERE a.source_type = %s AND a.file_hash = %s AND a.path_hash = %s AND a.status = 'active' LIMIT 1",
                 $source_type,
-                $hash
+                $hash,
+                $this->path_hash($source_type, $relative)
             )
         );
+        if ($wpdb->last_error !== '') {
+            error_log('[Cantuaria AMO JS Offload] Falha ao consultar substituição: ' . $wpdb->last_error);
+            return $src;
+        }
 
         if (!$asset || empty($asset->cloud_url)) {
             $this->register_from_dependency((object) ['src' => $src], $handle, $extension);
             return $src;
         }
 
-        return $this->can_rewrite() ? $asset->cloud_url : $src;
+        return $this->can_rewrite() && !empty($asset->rewrite_enabled) ? $asset->cloud_url : $src;
+    }
+
+    private function path_hash(string $source_type, string $relative): string
+    {
+        return hash('sha256', $source_type . ':' . $relative);
+    }
+
+    private function set_rewrite(string $path_hash, bool $enabled): bool
+    {
+        global $wpdb;
+        return $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$this->settings_table} (path_hash, rewrite_enabled) VALUES (%s, %d)
+             ON DUPLICATE KEY UPDATE rewrite_enabled = VALUES(rewrite_enabled)",
+            $path_hash,
+            $enabled ? 1 : 0
+        )) !== false;
     }
 
     private function resolve_asset(string $src, string $extension): ?array
@@ -339,7 +375,7 @@ final class Assets
         }
     }
 
-    public function upload_asset(int $id): bool
+    public function upload_asset(int $id, bool $force = false): bool
     {
         global $wpdb;
 
@@ -349,6 +385,19 @@ final class Assets
 
         if (!$asset || $asset->status === 'active') {
             return $asset && $asset->status === 'active';
+        }
+
+        if ($force && $asset->status !== 'failed') {
+            return false;
+        }
+        $previous_error = $this->asset_warning($asset);
+        $previous_warning = $asset->warning_message ?? '';
+        if ($force && $previous_warning === '') {
+            $previous_warning = $previous_error ?: 'Envio forçado pelo administrador.';
+            if ($wpdb->update($this->table, ['warning_message' => $previous_warning], ['id' => $id], ['%s'], ['%d']) === false) {
+                error_log('[Cantuaria AMO JS Offload] Não foi possível preservar o aviso: ' . $wpdb->last_error);
+                return false;
+            }
         }
 
         if (!is_file($asset->source_path)) {
@@ -362,13 +411,17 @@ final class Assets
             return false;
         }
 
-        $wpdb->update(
+        $uploading = $wpdb->update(
             $this->table,
             ['status' => 'uploading', 'error_message' => ''],
             ['id' => $id],
             ['%s', '%s'],
             ['%d']
         );
+        if ($uploading === false) {
+            error_log('[Cantuaria AMO JS Offload] Não foi possível iniciar o envio: ' . $wpdb->last_error);
+            return false;
+        }
 
         try {
             $extension = str_ends_with($asset->source_type, '_css') ? 'css' : 'js';
@@ -379,7 +432,7 @@ final class Assets
             if (hash_file('sha256', $source[0]) !== $asset->file_hash) {
                 throw new \RuntimeException('O arquivo local foi alterado desde a detecção; aguarde uma nova detecção.');
             }
-            if ($extension === 'css') {
+            if ($extension === 'css' && !$force) {
                 $this->validate_css_for_offload($source[0]);
             }
 
@@ -429,19 +482,27 @@ final class Assets
                 return false;
             }
 
-            $wpdb->update(
+            if ($force && !$this->set_rewrite($asset->path_hash, false)) {
+                throw new \RuntimeException('Não foi possível desativar a substituição do arquivo após o envio forçado.');
+            }
+
+            $updated = $wpdb->update(
                 $this->table,
                 [
                     'status'        => 'active',
                     'cloud_url'     => $cloud_url,
                     'uploaded_at'  => current_time('mysql', true),
                     'error_message' => '',
+                    'warning_message' => $previous_warning,
                 ],
                 ['id' => $id],
-                ['%s', '%s', '%s', '%s'],
+                ['%s', '%s', '%s', '%s', '%s'],
                 ['%d']
             );
 
+            if ($updated === false) {
+                throw new \RuntimeException('Não foi possível registrar a conclusão do envio.');
+            }
             return true;
         } catch (\Throwable $e) {
             $wpdb->update(
@@ -470,28 +531,56 @@ final class Assets
             throw new \RuntimeException('Não foi possível ler o arquivo CSS.');
         }
 
-        $message = 'CSS mantido local: contém referências potencialmente relativas ou sintaxe que impede sua verificação.';
-        if (str_contains($css, '\\') || preg_match('/@import\b|(?:image-set|image|src)\s*\(/i', $css)) {
-            throw new \RuntimeException($message);
+        $offset = null;
+        if (preg_match('~\\\\|@import\b|(?:image-set|image|src)\s*\(~i', $css, $unsafe, PREG_OFFSET_CAPTURE)) {
+            $offset = $unsafe[0][1];
         }
 
-        $starts = preg_match_all('/\burl\s*\(/i', $css);
-        $matches = [];
-        $count = preg_match_all(
-            '~\burl\s*\(\s*(?:"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^"\'()\s]*))\s*\)~i',
-            $css,
-            $matches,
-            PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL
-        );
-        if ($starts === false || $count === false || $starts !== $count) {
-            throw new \RuntimeException($message);
-        }
-        foreach ($matches as $match) {
+        preg_match_all('/\burl\s*\(/i', $css, $starts, PREG_OFFSET_CAPTURE);
+        foreach ($starts[0] as $start) {
+            $position = $start[1];
+            $matched = preg_match(
+                '~\Gurl\s*\(\s*(?:"([^"\r\n]*)"|\'([^\'\r\n]*)\'|([^"\'()\s]*))\s*\)~i',
+                $css,
+                $match,
+                PREG_UNMATCHED_AS_NULL,
+                $position
+            );
             $url = $match[1] ?? $match[2] ?? $match[3] ?? '';
-            if (!preg_match('~^(?:https?://|//|data:)~i', $url)) {
-                throw new \RuntimeException($message);
+            if (!$matched || !preg_match('~^(?:https?://|//|data:)~i', $url)) {
+                $offset = $offset === null ? $position : min($offset, $position);
+                break;
             }
         }
+
+        if ($offset !== null) {
+            $line = substr_count(substr($css, 0, $offset), "\n") + 1;
+            $snippet = strtok(substr($css, $offset), "\r\n");
+            $snippet = $snippet === false ? '' : $snippet;
+            $snippet = function_exists('mb_substr') ? mb_substr($snippet, 0, 160) : substr($snippet, 0, 160);
+            throw new \RuntimeException('CSS mantido local: referência potencialmente relativa ou sintaxe não verificável. Linha ' . $line . ': ' . $snippet);
+        }
+    }
+
+    public function asset_warning(object $asset): string
+    {
+        $warning = !empty($asset->error_message) ? $asset->error_message : ($asset->warning_message ?? '');
+        if ($asset->status !== 'failed' || $warning !== 'CSS mantido local: contém referências potencialmente relativas ou sintaxe que impede sua verificação.' ||
+            !str_ends_with($asset->source_type, '_css')) {
+            return $warning;
+        }
+
+        $source = $this->resolve_asset($asset->source_url, 'css');
+        if (!$source || $source[0] !== wp_normalize_path($asset->source_path) || $source[1] !== $asset->source_type ||
+            hash_file('sha256', $source[0]) !== $asset->file_hash) {
+            return $warning;
+        }
+        try {
+            $this->validate_css_for_offload($source[0]);
+        } catch (\RuntimeException $error) {
+            return $error->getMessage();
+        }
+        return $warning;
     }
 
     /**
@@ -559,7 +648,37 @@ final class Assets
         }
 
         $id = isset($_POST['id']) ? absint($_POST['id']) : 0;
-        wp_send_json_success(['uploaded' => $this->upload_asset($id)]);
+        $force = isset($_POST['force']) && $_POST['force'] === '1';
+        if (!$this->upload_asset($id, $force)) {
+            global $wpdb;
+            $asset = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$this->table} WHERE id = %d LIMIT 1", $id));
+            wp_send_json_error(['message' => $asset->error_message ?? 'Não foi possível enviar o arquivo.'], 400);
+        }
+        wp_send_json_success(['uploaded' => true]);
+    }
+
+    public function ajax_toggle(): void
+    {
+        check_ajax_referer('cantuaria_amo_js_admin', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(['message' => 'Permissão negada.'], 403);
+        }
+
+        $id = isset($_POST['id']) ? absint($_POST['id']) : 0;
+        $value = $_POST['enabled'] ?? null;
+        if ($value !== '0' && $value !== '1') {
+            wp_send_json_error(['message' => 'Valor de substituição inválido.'], 400);
+        }
+
+        global $wpdb;
+        $asset = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$this->table} WHERE id = %d LIMIT 1", $id));
+        if (!$asset || $asset->status !== 'active') {
+            wp_send_json_error(['message' => 'Somente arquivos enviados podem ser alterados.'], 400);
+        }
+        if (!$this->set_rewrite($asset->path_hash, $value === '1')) {
+            wp_send_json_error(['message' => 'Não foi possível atualizar a substituição.'], 500);
+        }
+        wp_send_json_success(['enabled' => $value === '1']);
     }
 
     public function ajax_delete_version(): void

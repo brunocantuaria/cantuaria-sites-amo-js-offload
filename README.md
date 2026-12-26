@@ -11,6 +11,13 @@ Extensão do Advanced Media Offloader.
 - CSS com referências potencialmente relativas ou sintaxe que impeça sua
   verificação permanece local e é marcado como falho com o motivo. Isso inclui
   `@import`, funções de imagem e sequências de escape CSS.
+- A tabela oferece filtros, paginação e um aviso com o motivo da falha.
+  O envio forçado ignora apenas a verificação de compatibilidade do CSS, mantém
+  o aviso e deixa a substituição desativada. Origem local e CORS continuam
+  obrigatórios; o CSS forçado pode não funcionar corretamente no CDN.
+- O controle de substituição é individual por arquivo e continua valendo para
+  novas versões. A opção global de substituição somente no frontend prevalece.
+  Limpe o cache das páginas após alterar a substituição.
 - JS que calcula caminhos a partir da própria URL pode precisar de ajustes
   para funcionar no CDN; teste o site após ativar o offload.
 - Para detectar arquivos usados no frontend, navegue pelas diferentes páginas
